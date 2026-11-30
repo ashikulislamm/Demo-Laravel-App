@@ -68,6 +68,11 @@ return [
     'timezone' => 'UTC',
 
     /*
+    | Timezone used only when *displaying* dates to users. Data stays in UTC.
+    */
+    'display_timezone' => env('APP_DISPLAY_TIMEZONE', 'Asia/Dhaka'),
+
+    /*
     |--------------------------------------------------------------------------
     | Application Locale Configuration
     |--------------------------------------------------------------------------

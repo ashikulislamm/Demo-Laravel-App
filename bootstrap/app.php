@@ -12,7 +12,11 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        //
+        // `auth` middleware: where guests are sent when a page needs a login.
+        $middleware->redirectGuestsTo(fn () => route('login'));
+
+        // `guest` middleware: where logged-in users are sent from /login and /register.
+        $middleware->redirectUsersTo(fn () => route('profile'));
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(
