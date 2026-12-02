@@ -15,7 +15,8 @@ Update it at the end of every phase. See [Phases.md](Phases.md) for the checklis
 - **Phase 7 — Logout:** complete (30 November 2026)
 - **Phase 8 — Routing & Polish:** complete (30 November 2026)
 - **Phase 9 — Testing:** complete (30 November 2026) — 61 tests green, Pint clean, browser walkthrough passed
-- **Next:** Phase 10 — Wrap-up (README, confirm `.env` not committed, final commit — commit still blocked on git identity)
+- **Next:** Phase 10 — Wrap-up (README, confirm `.env` not committed). The user has since set up git and pushed (`b323db3`, `84b3d23` on origin/master).
+- **In progress:** Woodpecker CI deployment to a 1Panel VPS — see "Deployment" below
 
 ## Environment (local Windows machine)
 | Tool | Version | Location |
@@ -176,6 +177,32 @@ Update it at the end of every phase. See [Phases.md](Phases.md) for the checklis
 - **Browser walkthrough:** a CDP script in the session scratchpad (`e2e-walkthrough.mjs`) uses `walkthrough.user@example.com`. It deletes that user before it runs, and the account was removed again afterwards.
   - Count only *visible* alerts (`offsetParent !== null`) when checking messages.
 - **MySQL `users` now:** the demo user (id 1) plus one account the user registered manually (id 2). Leave id 2 alone.
+
+## Deployment — Woodpecker CI → VPS with 1Panel (started 01 December 2026)
+- User's setup:
+  - Code on GitHub `ashikulislamm/Demo-Laravel-App`, branch **master**. The user commits and pushes themselves; commits exist now.
+  - VPS runs **1Panel**: a Docker PHP runtime + OpenResty + 1Panel MySQL.
+  - Woodpecker is **installed and working** on the same VPS (user confirmed 02 December 2026). A Jenkins alternative was tried and then removed at the user's request.
+  - Deploys on **push to master**.
+- Files added (not yet committed):
+  - `.woodpecker.yml`: assets (node:22-alpine) → test (php:8.3-cli + composer + `php artisan test` + Pint) → vendor-production (`--no-dev`, master only) → deploy (alpine + rsync/ssh, master only).
+  - `deploy/woodpecker/docker-compose.yml`: server + agent v3, UI on `127.0.0.1:8010`, reverse-proxied by 1Panel.
+  - `deploy/woodpecker/woodpecker.env.example`: the real `woodpecker.env` is git-ignored.
+  - `DEPLOYMENT.md`: the full step-by-step guide plus troubleshooting and rollback.
+- Deploy design:
+  - rsync `-rlz --delete --omit-dir-times`. It **excludes** server-owned paths (`.env`, `storage/`, `bootstrap/cache/`, 1Panel `.user.ini`, `public/storage`), so `--delete` never removes them.
+  - Then SSH + `docker exec` into the 1Panel PHP container:
+    1. as root: mkdir and chown `storage` + `bootstrap/cache` to www-data;
+    2. as www-data: `php artisan migrate --force`, then `php artisan optimize`.
+  - Smoke test: `curl $APP_URL/up` and `/login`.
+- Secrets (Woodpecker): `ssh_host, ssh_port, ssh_user, ssh_key, ssh_known_hosts, deploy_path` (host path), `app_path` (path in the container, normally `/www/sites/<domain>/index`), `php_container, app_url`.
+- **Woodpecker variable gotcha:** Woodpecker substitutes `$VAR` / `${VAR}` when it parses the pipeline. Runtime shell variables (secrets, HOME) must be written `$${VAR}`. A grep found no unescaped `$` left.
+- Both YAML files were checked with the `yaml` npm package in the scratchpad. The pipeline has not been run on a real Woodpecker yet.
+- Unverified assumptions, listed in DEPLOYMENT.md troubleshooting:
+  - PHP-FPM in the 1Panel runtime runs as `www-data`;
+  - the 1Panel site path is `/opt/1panel/www/sites/...` (v2) or `/opt/1panel/apps/openresty/openresty/www/sites/...` (v1);
+  - OPcache may need `docker restart <container>` after a deploy.
+- **Laravel Boost:** CLAUDE.md asks for `composer require laravel/boost --dev` + `php artisan boost:install`. The install was blocked by the permission classifier on 01 December 2026, so Boost is **not installed**. The user can run it themselves.
 
 ## How to Run (current)
 ```powershell

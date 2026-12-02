@@ -1,0 +1,92 @@
+# Woodpecker CI — Demo Laravel App
+#
+#   push / pull request → build assets → test
+#   push to master      → … → production vendor → deploy to the VPS (1Panel PHP runtime)
+#
+# Secrets (Woodpecker → repo → Settings → Secrets), see DEPLOYMENT.md:
+#   ssh_host, ssh_port, ssh_user, ssh_key, ssh_known_hosts,
+#   deploy_path (host path), app_path (path inside the PHP container),
+#   php_container, app_url
+
+when:
+  - event: [push, manual]
+    branch: master
+  - event: pull_request
+
+steps:
+  # 1. Front-end assets (Vite + Tailwind + Inter font files) → public/build
+  - name: assets
+    image: node:22-alpine
+    commands:
+      - npm ci --no-audit --no-fund
+      - npm run build
+
+  # 2. PHP dependencies (with dev) + tests + code style. Tests use in-memory SQLite (phpunit.xml).
+  - name: test
+    image: php:8.3-cli
+    commands:
+      - apt-get update -qq && apt-get install -y -qq --no-install-recommends unzip git > /dev/null
+      - php -r "copy('https://getcomposer.org/installer', 'composer-setup.php');"
+      - php composer-setup.php --quiet --install-dir=/usr/local/bin --filename=composer && rm composer-setup.php
+      - composer install --no-interaction --prefer-dist --no-progress
+      - cp .env.example .env
+      - php artisan key:generate
+      - php artisan test
+      - php vendor/bin/pint --test
+
+  # 3. Production dependencies only (removes PHPUnit, Pint, etc.), optimised autoloader.
+  - name: vendor-production
+    image: php:8.3-cli
+    commands:
+      - apt-get update -qq && apt-get install -y -qq --no-install-recommends unzip git > /dev/null
+      - php -r "copy('https://getcomposer.org/installer', 'composer-setup.php');"
+      - php composer-setup.php --quiet --install-dir=/usr/local/bin --filename=composer && rm composer-setup.php
+      - composer install --no-interaction --prefer-dist --no-progress --no-dev --optimize-autoloader
+    when:
+      - event: [push, manual]
+        branch: master
+
+  # 4. Copy the built app to the server, then run Laravel's deploy commands inside the 1Panel PHP container.
+  - name: deploy
+    image: alpine:3.20
+    environment:
+      SSH_HOST: { from_secret: ssh_host }
+      SSH_PORT: { from_secret: ssh_port }
+      SSH_USER: { from_secret: ssh_user }
+      SSH_KEY: { from_secret: ssh_key }
+      SSH_KNOWN_HOSTS: { from_secret: ssh_known_hosts }
+      DEPLOY_PATH: { from_secret: deploy_path }
+      APP_PATH: { from_secret: app_path }
+      PHP_CONTAINER: { from_secret: php_container }
+      APP_URL: { from_secret: app_url }
+    commands:
+      - apk add --no-cache openssh-client rsync curl > /dev/null
+      - mkdir -p "$${HOME}/.ssh" && chmod 700 "$${HOME}/.ssh"
+      - printf '%s\n' "$${SSH_KEY}" > "$${HOME}/.ssh/id_ed25519" && chmod 600 "$${HOME}/.ssh/id_ed25519"
+      - printf '%s\n' "$${SSH_KNOWN_HOSTS}" > "$${HOME}/.ssh/known_hosts"
+      - export SSH="ssh -p $${SSH_PORT} -i $${HOME}/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$${HOME}/.ssh/known_hosts"
+
+      # Sync code. Server-owned paths are excluded, so --delete never touches them:
+      # .env, storage/, bootstrap/cache/, 1Panel's .user.ini, public/storage symlink.
+      - >-
+        rsync -rlz --delete --omit-dir-times -e "$${SSH}"
+        --exclude='.git/' --exclude='.woodpecker.yml' --exclude='node_modules/' --exclude='tests/'
+        --exclude='.env' --exclude='.env.*' --exclude='storage/' --exclude='bootstrap/cache/'
+        --exclude='.user.ini' --exclude='public/storage' --exclude='public/hot'
+        --exclude='database/*.sqlite' --exclude='phpunit.xml' --exclude='.phpunit.result.cache'
+        --exclude='deploy/' --exclude='*.md'
+        ./ "$${SSH_USER}@$${SSH_HOST}:$${DEPLOY_PATH}/"
+
+      # Writable dirs + ownership (as root in the container), then artisan as www-data.
+      - >-
+        $${SSH} "$${SSH_USER}@$${SSH_HOST}" "set -e;
+        docker exec -w '$${APP_PATH}' '$${PHP_CONTAINER}' sh -c 'mkdir -p storage/app/public storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache && chown -R www-data:www-data storage bootstrap/cache';
+        docker exec -u www-data -w '$${APP_PATH}' '$${PHP_CONTAINER}' php artisan migrate --force;
+        docker exec -u www-data -w '$${APP_PATH}' '$${PHP_CONTAINER}' php artisan optimize"
+
+      # Smoke test: Laravel's built-in health route and the login page must answer 200.
+      - curl -fsS -o /dev/null -w "GET /up → %{http_code}\n" "$${APP_URL}/up"
+      - curl -fsS -o /dev/null -w "GET /login → %{http_code}\n" "$${APP_URL}/login"
+    when:
+      - event: [push, manual]
+        branch: master
