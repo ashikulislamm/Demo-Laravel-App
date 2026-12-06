@@ -53,11 +53,11 @@ steps:
     image: docker:29-cli
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - /opt/1panel/www/sites/<domain>/index:/deploy
+      - /opt/1panel/www/sites/demoask.jaago.com.bd/index:/deploy
     environment:
-      PHP_CONTAINER: "<php-container>"
-      APP_PATH: "/www/sites/<domain>/index"
-      APP_URL: "https://<domain>"
+      PHP_CONTAINER: "php84"
+      APP_PATH: "/www/sites/demoask.jaago.com.bd/index"
+      APP_URL: "https://demoask.jaago.com.bd"
     commands:
       - apk add --no-cache rsync curl > /dev/null
 
