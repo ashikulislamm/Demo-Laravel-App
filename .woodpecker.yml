@@ -1,12 +1,13 @@
 # Woodpecker CI — Demo Laravel App
 #
 #   push / pull request → build assets → test
-#   push to master      → … → production vendor → deploy to the VPS (1Panel PHP runtime)
+#   push to master      → … → production vendor → deploy on the VPS (1Panel PHP runtime)
 #
-# Secrets (Woodpecker → repo → Settings → Secrets), see DEPLOYMENT.md:
-#   ssh_host, ssh_port, ssh_user, ssh_key, ssh_known_hosts,
-#   deploy_path (host path), app_path (path inside the PHP container),
-#   php_container, app_url
+# No secrets needed: the deploy step runs on the VPS itself, like the Next.js pipeline.
+# REQUIREMENT: this repo must be marked "Trusted" in Woodpecker (Settings → General),
+# otherwise the `volumes:` below are ignored and the deploy step cannot reach the host.
+#
+# Edit the three values in the deploy step's `environment:` and the site path in `volumes:`.
 
 when:
   - event: [push, manual]
@@ -46,47 +47,44 @@ steps:
       - event: [push, manual]
         branch: master
 
-  # 4. Copy the built app to the server, then run Laravel's deploy commands inside the 1Panel PHP container.
+  # 4. Copy the built app into the 1Panel site folder (mounted at /deploy), then run
+  #    Laravel's deploy commands inside the PHP container using the host's Docker.
   - name: deploy
-    image: alpine:3.20
+    image: docker:29-cli
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /opt/1panel/www/sites/<domain>/index:/deploy
     environment:
-      SSH_HOST: { from_secret: ssh_host }
-      SSH_PORT: { from_secret: ssh_port }
-      SSH_USER: { from_secret: ssh_user }
-      SSH_KEY: { from_secret: ssh_key }
-      SSH_KNOWN_HOSTS: { from_secret: ssh_known_hosts }
-      DEPLOY_PATH: { from_secret: deploy_path }
-      APP_PATH: { from_secret: app_path }
-      PHP_CONTAINER: { from_secret: php_container }
-      APP_URL: { from_secret: app_url }
+      PHP_CONTAINER: "<php-container>"
+      APP_PATH: "/www/sites/<domain>/index"
+      APP_URL: "https://<domain>"
     commands:
-      - apk add --no-cache openssh-client rsync curl > /dev/null
-      - mkdir -p "$${HOME}/.ssh" && chmod 700 "$${HOME}/.ssh"
-      - printf '%s\n' "$${SSH_KEY}" > "$${HOME}/.ssh/id_ed25519" && chmod 600 "$${HOME}/.ssh/id_ed25519"
-      - printf '%s\n' "$${SSH_KNOWN_HOSTS}" > "$${HOME}/.ssh/known_hosts"
-      - export SSH="ssh -p $${SSH_PORT} -i $${HOME}/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$${HOME}/.ssh/known_hosts"
+      - apk add --no-cache rsync curl > /dev/null
+
+      # Safety check: /deploy must be the real site folder (it holds the server-owned .env).
+      # If the repo is not Trusted, /deploy is an empty folder and we stop here.
+      - test -f /deploy/.env || { echo "ERROR - /deploy is not the site folder (repo not Trusted, or .env missing)"; exit 1; }
 
       # Sync code. Server-owned paths are excluded, so --delete never touches them:
       # .env, storage/, bootstrap/cache/, 1Panel's .user.ini, public/storage symlink.
       - >-
-        rsync -rlz --delete --omit-dir-times -e "$${SSH}"
+        rsync -rl --delete --omit-dir-times --chmod=D755,F644
         --exclude='.git/' --exclude='.woodpecker.yml' --exclude='node_modules/' --exclude='tests/'
         --exclude='.env' --exclude='.env.*' --exclude='storage/' --exclude='bootstrap/cache/'
         --exclude='.user.ini' --exclude='public/storage' --exclude='public/hot'
         --exclude='database/*.sqlite' --exclude='phpunit.xml' --exclude='.phpunit.result.cache'
         --exclude='deploy/' --exclude='*.md'
-        ./ "$${SSH_USER}@$${SSH_HOST}:$${DEPLOY_PATH}/"
+        ./ /deploy/
 
       # Writable dirs + ownership (as root in the container), then artisan as www-data.
-      - >-
-        $${SSH} "$${SSH_USER}@$${SSH_HOST}" "set -e;
-        docker exec -w '$${APP_PATH}' '$${PHP_CONTAINER}' sh -c 'mkdir -p storage/app/public storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache && chown -R www-data:www-data storage bootstrap/cache';
-        docker exec -u www-data -w '$${APP_PATH}' '$${PHP_CONTAINER}' php artisan migrate --force;
-        docker exec -u www-data -w '$${APP_PATH}' '$${PHP_CONTAINER}' php artisan optimize"
+      - docker exec -w "$${APP_PATH}" "$${PHP_CONTAINER}" sh -c "mkdir -p storage/app/public storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache && chown -R www-data:www-data storage bootstrap/cache"
+      - docker exec -u www-data -w "$${APP_PATH}" "$${PHP_CONTAINER}" php artisan package:discover --ansi
+      - docker exec -u www-data -w "$${APP_PATH}" "$${PHP_CONTAINER}" php artisan migrate --force
+      - docker exec -u www-data -w "$${APP_PATH}" "$${PHP_CONTAINER}" php artisan optimize
 
       # Smoke test: Laravel's built-in health route and the login page must answer 200.
-      - curl -fsS -o /dev/null -w "GET /up → %{http_code}\n" "$${APP_URL}/up"
-      - curl -fsS -o /dev/null -w "GET /login → %{http_code}\n" "$${APP_URL}/login"
+      - curl -fsS --retry 5 --retry-delay 3 --retry-all-errors -o /dev/null -w "GET /up → %{http_code}\n" "$${APP_URL}/up"
+      - curl -fsS --retry 5 --retry-delay 3 --retry-all-errors -o /dev/null -w "GET /login → %{http_code}\n" "$${APP_URL}/login"
     when:
       - event: [push, manual]
         branch: master

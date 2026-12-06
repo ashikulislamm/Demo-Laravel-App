@@ -131,6 +131,14 @@ adduser --disabled-password --gecos "" deploy
 usermod -aG docker deploy                       # needed for `docker exec`
 chown -R deploy:deploy /opt/1panel/www/sites/app.example.com/index   # use your DEPLOY_PATH
 ```
+**AlmaLinux / Rocky / RHEL** (no Debian-style `adduser` flags; log in as a sudo user):
+```bash
+sudo useradd -m -s /bin/bash deploy
+sudo usermod -aG docker deploy
+sudo chown -R deploy:deploy /opt/1panel/www/sites/app.example.com/index   # use your DEPLOY_PATH
+```
+If SSH later says `Permission denied (publickey)` although the key is correct, fix the SELinux labels: `sudo restorecon -Rv /home/deploy/.ssh`.
+
 > Membership of the `docker` group is effectively root access. Keep this key only in Woodpecker secrets.
 
 ### 2.2 Create a key pair (on your PC)
